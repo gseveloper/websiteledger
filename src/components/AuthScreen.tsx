@@ -12,6 +12,7 @@ import {
   User,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { isBrowserStorageMode } from '../lib/apiClient';
 
 export function AuthScreen() {
   const {
@@ -242,7 +243,15 @@ export function AuthScreen() {
           </form>
 
           <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-            Data is persisted locally in <span className="font-mono text-slate-700 dark:text-slate-300">data/siteledger-db.json</span> on this host.
+            {isBrowserStorageMode() ? (
+              <>
+                Static host mode: data is saved locally in your browser on this device. For shared multi-device team sync, run with <span className="font-mono text-slate-700 dark:text-slate-300">node server.ts</span>.
+              </>
+            ) : (
+              <>
+                Data is persisted locally in <span className="font-mono text-slate-700 dark:text-slate-300">data/siteledger-db.json</span> on this host.
+              </>
+            )}
           </div>
         </div>
       </div>
