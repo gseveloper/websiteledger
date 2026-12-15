@@ -1,0 +1,6 @@
+{
+  "name": "SiteLedger ERP",
+  "description": "Website portfolio ERP with multi-Gmail Google Search Console traffic tracking, Aoun & Sajjad Partnership Khata profit ledger, credential vault, task management, time tracking, and role-based access control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

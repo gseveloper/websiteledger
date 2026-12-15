@@ -1,0 +1,31 @@
+AOUN & SAJJAD — QASHADS PARTNERSHIP KHATA,,,,,,,
+Automated Partner Equity & Profit Distribution Tracker | Currency: PKR,,,,,,,
+OVERALL PARTNERSHIP SUMMARY,,,,,,,
+Total QashAds Revenue (PKR),,Total Shared Expenses (PKR),,,Net Profit (PKR),,
+0,,"1,979",,,"-1,979",,
+Equal Share Per Partner (50%),,Total Distributed to Partners (PKR),,,Remaining Cash in Shared Pool (PKR),,
+-990,,0,,,0,,
+,,,,,,,
+PARTNER KHATA & BALANCE SUMMARY,,,,,,,
+Partner,50% Profit Share (PKR),Expenses Paid Out-of-Pocket (PKR),Total Entitlement (PKR),Total Withdrawn (PKR),Net Balance (+ Receivable / - Overdrawn),Status,
+Aoun,-990,0,-990,0,-990,Overdrawn (Extra Liya Hua),
+Sajjad,-990,"1,979",990,0,990,To Receive (Baqi Lena Hai),
+Total,"-1,979","1,979",0,0,0,Balanced (Nett Zero),
+,,,,,,,
+MONTHLY BREAKDOWN SUMMARY,,,,,,,
+Month,QashAds Income (PKR),Expenses (PKR),Net Profit (PKR),Each Partner Share (50%),Aoun Taken (PKR),Sajjad Taken (PKR),Monthly Variance (Aoun - Sajjad)
+Nov 2026,0,0,0,0,0,0,0
+Dec 2026,0,0,0,0,0,0,0
+Jan 2027,0,0,0,0,0,0,0
+Feb 2027,0,0,0,0,0,0,0
+Mar 2027,0,0,0,0,0,0,0
+Apr 2027,0,0,0,0,0,0,0
+May 2027,0,0,0,0,0,0,0
+Jun 2027,0,0,0,0,0,0,0
+Total,0,0,0,0,0,0,0
+,,,,,,,
+HOW TO USE & PARTNERSHIP KHATA GUIDELINES,,,,,,,
+"1. Sample Data: Replace or delete the sample rows across 'QashAds Income', 'Expenses', and 'Partner Withdrawals' before entering your real business numbers.",,,,,,,
+"2. Monthly Payouts: On the 1st of each month, record your QashAds earnings in 'QashAds Income'. Enter USD amount and PKR exchange rate to auto-calculate Net Received.",,,,,,,
+"3. Shared Expenses: Log domain renewals, server hosting, and SEO tools in 'Expenses'. Select who paid ('Shared Pool' vs 'Aoun' vs 'Sajjad') to ensure accurate partner credit.",,,,,,,
+"4. Partner Withdrawals: Record every payout or extra advance in 'Partner Withdrawals'. If one partner takes extra or out-of-pocket expenses occur, the Khata automatically calculates balances and carries them forward.",,,,,,,
