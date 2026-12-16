@@ -1,12 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Edit3, KeyRound, Shield, Trash2, UserPlus, X } from 'lucide-react';
+import { Download, Edit3, HardDrive, KeyRound, Shield, Trash2, Upload, UserPlus, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useErpData } from '../context/ErpDataContext';
 import {
   createTeamMember,
   deleteTeamMember,
+  exportSystemBackup,
+  importSystemBackup,
   updateUserAccess,
 } from '../lib/erpService';
+import {
+  clearBrowserLocalBackupPayload,
+  getBrowserLocalBackupPayload,
+} from '../lib/localFallbackApi';
 import {
   isSuperAdminRole,
   ROLE_DESCRIPTIONS,
@@ -28,10 +34,16 @@ const ASSIGNABLE_ROLES: Exclude<UserRole, 'super_admin'>[] = [
 ];
 
 export function TeamRolesView({ openInviteModalSignal }: TeamRolesViewProps) {
-  const { account } = useAuth();
+  const { account, backendMode } = useAuth();
   const { allUsers, websites, refreshData } = useErpData();
 
   const isSuperAdmin = isSuperAdminRole(account?.role);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [browserBackup, setBrowserBackup] = useState<Record<string, unknown> | null>(() =>
+    getBrowserLocalBackupPayload(),
+  );
 
   // Create Team Member Modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -147,6 +159,69 @@ export function TeamRolesView({ openInviteModalSignal }: TeamRolesViewProps) {
       await refreshData();
     } catch (err) {
       console.error('Failed to delete member:', err);
+    }
+  };
+
+  const handleSyncBrowserToServer = async () => {
+    if (!browserBackup) return;
+    setBackupBusy(true);
+    setBackupError(null);
+    setBackupNotice(null);
+    try {
+      const res = await importSystemBackup(browserBackup);
+      clearBrowserLocalBackupPayload();
+      setBrowserBackup(null);
+      await refreshData();
+      const total = Object.values(res.imported || {}).reduce((s, n) => s + Number(n || 0), 0);
+      setBackupNotice(`Synced ${total} record(s) from this browser onto your shared server.`);
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Failed to sync browser data.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    setBackupBusy(true);
+    setBackupError(null);
+    setBackupNotice(null);
+    try {
+      const data = await exportSystemBackup();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `siteledger-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setBackupNotice('Full database backup downloaded.');
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Failed to export backup.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupBusy(true);
+    setBackupError(null);
+    setBackupNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const res = await importSystemBackup(parsed);
+      await refreshData();
+      const total = Object.values(res.imported || {}).reduce((s, n) => s + Number(n || 0), 0);
+      setBackupNotice(`Backup restored: ${total} new record(s) merged onto server.`);
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Invalid backup JSON file.');
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -279,6 +354,69 @@ export function TeamRolesView({ openInviteModalSignal }: TeamRolesViewProps) {
             ),
           )}
         </div>
+      </section>
+
+      {/* Server Storage & Data Backup */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-teal-700 dark:text-teal-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Server Storage &amp; Database Backup
+              </h3>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {backendMode === 'php'
+                ? 'Active Storage: Hostinger PHP Server (siteledger-data/siteledger-db.json) — shared live across all team logins.'
+                : backendMode === 'node'
+                  ? 'Active Storage: Host Server (data/siteledger-db.json) — shared live across all team logins.'
+                  : 'Active Storage: Browser Local Mode — no server API was detected on this host, so records stay on this device only.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {backendMode !== 'browser' && browserBackup && (
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => void handleSyncBrowserToServer()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Sync Browser Data to Server
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={() => void handleDownloadBackup()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export Backup (.json)
+            </button>
+            <label className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              Import Backup (.json)
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => void handleRestoreFile(e)}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </div>
+        {backupNotice && (
+          <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-xs text-emerald-700 dark:text-emerald-300">
+            {backupNotice}
+          </div>
+        )}
+        {backupError && (
+          <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
+            {backupError}
+          </div>
+        )}
       </section>
 
       {/* Add Team Member Modal */}

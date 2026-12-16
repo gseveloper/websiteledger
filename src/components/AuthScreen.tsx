@@ -12,11 +12,15 @@ import {
   User,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { isBrowserStorageMode } from '../lib/apiClient';
+import {
+  clearBrowserLocalBackupPayload,
+  getBrowserLocalBackupPayload,
+} from '../lib/localFallbackApi';
 
 export function AuthScreen() {
   const {
     needsSetup,
+    backendMode,
     defaultAdminEmail,
     isBusy,
     authError,
@@ -31,6 +35,10 @@ export function AuthScreen() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [importBrowserData, setImportBrowserData] = useState(true);
+  const [browserBackup] = useState<Record<string, unknown> | null>(() =>
+    getBrowserLocalBackupPayload(),
+  );
 
   useEffect(() => {
     if (defaultAdminEmail) {
@@ -58,7 +66,12 @@ export function AuthScreen() {
         return;
       }
       try {
-        await setupAdmin(email, displayName, password);
+        const payloadToImport =
+          backendMode !== 'browser' && importBrowserData ? browserBackup : null;
+        await setupAdmin(email, displayName, password, payloadToImport);
+        if (payloadToImport) {
+          clearBrowserLocalBackupPayload();
+        }
       } catch {
         // Error surfaced in authError
       }
@@ -227,6 +240,23 @@ export function AuthScreen() {
               </div>
             )}
 
+            {needsSetup && backendMode !== 'browser' && browserBackup && (
+              <label className="flex items-start gap-2.5 p-3 rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={importBrowserData}
+                  onChange={(e) => setImportBrowserData(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                />
+                <span>
+                  Found earlier data saved in this browser (
+                  {Array.isArray(browserBackup.websites) ? browserBackup.websites.length : 0} websites,{' '}
+                  {Array.isArray(browserBackup.incomes) ? browserBackup.incomes.length : 0} incomes).
+                  Import it onto your shared server automatically on setup.
+                </span>
+              </label>
+            )}
+
             <button
               type="submit"
               disabled={isBusy}
@@ -243,13 +273,17 @@ export function AuthScreen() {
           </form>
 
           <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-            {isBrowserStorageMode() ? (
+            {backendMode === 'php' ? (
               <>
-                Static host mode: data is saved locally in your browser on this device. For shared multi-device team sync, run with <span className="font-mono text-slate-700 dark:text-slate-300">node server.ts</span>.
+                Connected to Hostinger server storage (<span className="font-mono text-slate-700 dark:text-slate-300">siteledger-data/siteledger-db.json</span>). All users see shared live data.
+              </>
+            ) : backendMode === 'node' ? (
+              <>
+                Connected to host server storage (<span className="font-mono text-slate-700 dark:text-slate-300">data/siteledger-db.json</span>). All users see shared live data.
               </>
             ) : (
               <>
-                Data is persisted locally in <span className="font-mono text-slate-700 dark:text-slate-300">data/siteledger-db.json</span> on this host.
+                Browser-only fallback mode: neither <span className="font-mono text-slate-700 dark:text-slate-300">/api</span> nor <span className="font-mono text-slate-700 dark:text-slate-300">/api.php</span> responded on this host, so data is saved in this browser only.
               </>
             )}
           </div>

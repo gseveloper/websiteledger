@@ -8,6 +8,7 @@ import type {
   MemberProfile,
   PaidByOption,
   PartnerKey,
+  PpiAnalyticsSnapshot,
   SubPartner,
   TaskPriority,
   TaskStatus,
@@ -117,6 +118,8 @@ export interface WebsiteFormPayload {
   siteGmail: string;
   siteGmailPassword: string;
   adTrackingUrl: string;
+  ppiScript: string;
+  ppiStatsUrl: string;
   assignedUserIds: string[];
 }
 
@@ -131,6 +134,20 @@ export async function updateWebsite(
   return apiRequest<Website>(`/api/websites/${encodeURIComponent(websiteId)}`, {
     method: 'PATCH',
     body: input,
+  });
+}
+
+export async function saveWebsitePpiAnalytics(
+  websiteId: string,
+  payload: {
+    ppiScript?: string;
+    ppiStatsUrl?: string;
+    ppiAnalytics?: PpiAnalyticsSnapshot;
+  },
+): Promise<Website> {
+  return apiRequest<Website>(`/api/websites/${encodeURIComponent(websiteId)}/ppi-analytics`, {
+    method: 'PATCH',
+    body: payload,
   });
 }
 
@@ -352,4 +369,18 @@ export async function createTimeLog(input: {
 
 export async function deleteTimeLog(logId: string): Promise<void> {
   await apiRequest(`/api/time-logs/${encodeURIComponent(logId)}`, { method: 'DELETE' });
+}
+
+// System Backup & Browser-to-Server Migration (Admin Only)
+export async function exportSystemBackup(): Promise<Record<string, unknown>> {
+  return apiRequest<Record<string, unknown>>('/api/system/export');
+}
+
+export async function importSystemBackup(
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; imported?: Record<string, number> }> {
+  return apiRequest<{ ok: boolean; imported?: Record<string, number> }>('/api/system/import', {
+    method: 'POST',
+    body: payload,
+  });
 }

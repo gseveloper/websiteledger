@@ -14,6 +14,7 @@ import {
   AlertTriangle,
   Check,
   Clock,
+  Code2,
   Copy,
   Edit3,
   ExternalLink,
@@ -76,6 +77,7 @@ import {
   type WebsiteGroup,
   type WebsiteStatus,
 } from '../types/erp';
+import { WebsitePpiAnalyticsTab } from '../components/WebsitePpiAnalyticsTab';
 
 interface WebsitesViewProps {
   selectedWebsiteId: string | null;
@@ -103,6 +105,8 @@ const EMPTY_SITE_FORM: WebsiteFormPayload = {
   siteGmail: '',
   siteGmailPassword: '',
   adTrackingUrl: '',
+  ppiScript: '',
+  ppiStatsUrl: '',
   assignedUserIds: [],
 };
 
@@ -171,7 +175,7 @@ export function WebsitesView({
   const [savingGroup, setSavingGroup] = useState(false);
 
   // Website Detail Workspace Sub-tab
-  const [detailTab, setDetailTab] = useState<'overview' | 'gsc' | 'vault' | 'activity'>('overview');
+  const [detailTab, setDetailTab] = useState<'overview' | 'ppi' | 'gsc' | 'vault' | 'activity'>('overview');
 
   // GSC Multi-Gmail State
   const [gscBusy, setGscBusy] = useState(false);
@@ -368,6 +372,8 @@ export function WebsitesView({
       siteGmail: site.siteGmail || site.gscEmail || '',
       siteGmailPassword: site.siteGmailPassword || '',
       adTrackingUrl: site.adTrackingUrl || '',
+      ppiScript: site.ppiScript || '',
+      ppiStatsUrl: site.ppiStatsUrl || '',
       assignedUserIds: site.assignedUserIds || [],
     });
     setSiteError(null);
@@ -766,10 +772,11 @@ export function WebsitesView({
             {(
               [
                 { id: 'overview', label: 'Overview & Daily Stats' },
+                { id: 'ppi', label: 'PPI & Script Analytics' },
                 { id: 'gsc', label: 'Search Console Traffic' },
                 ...(canVault ? [{ id: 'vault' as const, label: 'Login Vault (Admin)' }] : []),
                 { id: 'activity', label: `Tasks (${siteTasks.length}) & Time` },
-              ] as { id: 'overview' | 'gsc' | 'vault' | 'activity'; label: string }[]
+              ] as { id: 'overview' | 'ppi' | 'gsc' | 'vault' | 'activity'; label: string }[]
             ).map((tab) => (
               <button
                 key={tab.id}
@@ -1083,6 +1090,22 @@ export function WebsitesView({
                   </div>
                   <div className="flex justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-2">
                     <dt className="text-slate-500 inline-flex items-center gap-1">
+                      <Code2 className="w-3.5 h-3.5" /> Download / PPI Script
+                    </dt>
+                    <dd className="font-medium text-right">
+                      <button
+                        type="button"
+                        onClick={() => setDetailTab('ppi')}
+                        className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline"
+                      >
+                        {selectedWebsite.ppiScript?.trim()
+                          ? 'Saved · Open PPI Analytics'
+                          : 'Add script & view analytics'}
+                      </button>
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <dt className="text-slate-500 inline-flex items-center gap-1">
                       <Users className="w-3.5 h-3.5" /> Assigned User(s)
                     </dt>
                     <dd className="font-medium text-slate-900 dark:text-slate-100 text-right">
@@ -1141,7 +1164,17 @@ export function WebsitesView({
           </div>
         )}
 
-        {/* Sub-tab 2: Multi-Gmail Google Search Console */}
+        {/* Sub-tab 2: PPI Script & Download Analytics */}
+        {detailTab === 'ppi' && (
+          <WebsitePpiAnalyticsTab
+            website={selectedWebsite}
+            canManage={canManage}
+            canEditStats={canSyncGsc}
+            onRefresh={refreshData}
+          />
+        )}
+
+        {/* Sub-tab 3: Multi-Gmail Google Search Console */}
         {detailTab === 'gsc' && (
           <div className="space-y-6">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
@@ -2279,6 +2312,34 @@ export function WebsitesView({
                     placeholder="https://dashboard.qashads.com/site/..."
                     className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
                   />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Public PPI Stats URL (Optional — e.g. Download / PPI Stats Page Link)
+                  </label>
+                  <input
+                    type="url"
+                    value={siteForm.ppiStatsUrl}
+                    onChange={(e) => setSiteForm((f) => ({ ...f, ppiStatsUrl: e.target.value }))}
+                    placeholder="https://stats.example.com/public/..."
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                </div>
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Download / PPI Script (Stored as Plain Text for Easy Copy &amp; Download)
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={siteForm.ppiScript}
+                    onChange={(e) => setSiteForm((f) => ({ ...f, ppiScript: e.target.value }))}
+                    placeholder={'<script src="https://..."></script>'}
+                    spellCheck={false}
+                    className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Saved safely without executing inside SiteLedger. Manage scripts, combine with live ERP tracking, and view OS/country/daily analytics in the PPI &amp; Script Analytics tab.
+                  </p>
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-700 dark:text-slate-300">

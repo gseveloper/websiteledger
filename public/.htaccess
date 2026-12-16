@@ -1,0 +1,23 @@
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Preserve Authorization header under Apache/LiteSpeed FastCGI/LSAPI
+  RewriteCond %{HTTP:Authorization} ^(.*)
+  RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
+
+  # Block direct web access to the server data directory
+  RewriteRule ^siteledger-data(/.*)?$ - [F,L]
+
+  # Route /api and /api/* requests to api.php
+  RewriteRule ^api(/.*)?$ api.php?route=/api$1 [QSA,L]
+
+  # Serve existing files and directories directly (including api.php and assets)
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # SPA fallback for React client-side routes
+  RewriteRule ^ index.html [L]
+</IfModule>

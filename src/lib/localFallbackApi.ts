@@ -110,6 +110,9 @@ function hydrateWebsite(raw: Partial<Website>): Website {
     siteGmail: String(raw.siteGmail || raw.gscEmail || ''),
     siteGmailPassword: String(raw.siteGmailPassword || ''),
     adTrackingUrl: String(raw.adTrackingUrl || ''),
+    ppiScript: String(raw.ppiScript || ''),
+    ppiStatsUrl: String(raw.ppiStatsUrl || ''),
+    ppiAnalytics: raw.ppiAnalytics,
     assignedUserIds: Array.isArray(raw.assignedUserIds)
       ? raw.assignedUserIds.map((id) => String(id)).filter(Boolean)
       : [],
@@ -154,6 +157,34 @@ function loadDb(): StaticLocalDb {
 
 function saveDb(db: StaticLocalDb): void {
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+}
+
+export function getBrowserLocalBackupPayload(): Record<string, unknown> | null {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StaticLocalDb>;
+    const count =
+      (Array.isArray(parsed.websites) ? parsed.websites.length : 0) +
+      (Array.isArray(parsed.websiteGroups) ? parsed.websiteGroups.length : 0) +
+      (Array.isArray(parsed.incomes) ? parsed.incomes.length : 0) +
+      (Array.isArray(parsed.expenses) ? parsed.expenses.length : 0) +
+      (Array.isArray(parsed.tasks) ? parsed.tasks.length : 0) +
+      (Array.isArray(parsed.timeLogs) ? parsed.timeLogs.length : 0) +
+      (Array.isArray(parsed.users) ? parsed.users.filter((u) => u.role !== 'super_admin').length : 0);
+    if (count === 0) return null;
+    return parsed as unknown as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export function clearBrowserLocalBackupPayload(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore storage restriction
+  }
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -297,6 +328,7 @@ export async function handleLocalFallbackRequest<T>(
     return {
       needsSetup: !hasAdmin,
       adminEmail: DEFAULT_ADMIN_EMAIL,
+      backend: 'browser',
     } as T;
   }
 
@@ -386,6 +418,85 @@ export async function handleLocalFallbackRequest<T>(
       })),
       allUsers: isAdminRole(user.role) ? db.users.map(toPublicUser) : [],
     } as T;
+  }
+
+  // --- System Export / Import ---
+  if (cleanPath === '/api/system/export' && method === 'GET') {
+    if (!isAdminRole(user.role)) throw new Error('Admin access required.');
+    return {
+      exportedAt: nowIso(),
+      websiteGroups: db.websiteGroups,
+      websites: db.websites,
+      credentials: db.credentials,
+      khataSettings: db.khataSettings,
+      subPartners: db.subPartners,
+      incomes: db.incomes,
+      expenses: db.expenses,
+      withdrawals: db.withdrawals,
+      tasks: db.tasks,
+      timeLogs: db.timeLogs,
+    } as T;
+  }
+
+  if (cleanPath === '/api/system/import' && method === 'POST') {
+    if (!isAdminRole(user.role)) throw new Error('Admin access required.');
+    const incoming = payload as Partial<StaticLocalDb>;
+    const existingWebsites = new Set(db.websites.map((w) => w.id));
+    if (Array.isArray(incoming.websites)) {
+      for (const w of incoming.websites) {
+        if (w?.id && !existingWebsites.has(w.id)) {
+          db.websites.push(hydrateWebsite(w));
+          existingWebsites.add(w.id);
+        }
+      }
+    }
+    const existingGroups = new Set(db.websiteGroups.map((g) => g.id));
+    if (Array.isArray(incoming.websiteGroups)) {
+      for (const g of incoming.websiteGroups) {
+        if (g?.id && !existingGroups.has(g.id)) {
+          db.websiteGroups.push(g);
+          existingGroups.add(g.id);
+        }
+      }
+    }
+    const existingIncomes = new Set(db.incomes.map((i) => i.id));
+    if (Array.isArray(incoming.incomes)) {
+      for (const i of incoming.incomes) {
+        if (i?.id && !existingIncomes.has(i.id)) {
+          db.incomes.push(i);
+          existingIncomes.add(i.id);
+        }
+      }
+    }
+    const existingExpenses = new Set(db.expenses.map((e) => e.id));
+    if (Array.isArray(incoming.expenses)) {
+      for (const e of incoming.expenses) {
+        if (e?.id && !existingExpenses.has(e.id)) {
+          db.expenses.push(e);
+          existingExpenses.add(e.id);
+        }
+      }
+    }
+    const existingTasks = new Set(db.tasks.map((t) => t.id));
+    if (Array.isArray(incoming.tasks)) {
+      for (const t of incoming.tasks) {
+        if (t?.id && !existingTasks.has(t.id)) {
+          db.tasks.push(t);
+          existingTasks.add(t.id);
+        }
+      }
+    }
+    const existingLogs = new Set(db.timeLogs.map((l) => l.id));
+    if (Array.isArray(incoming.timeLogs)) {
+      for (const l of incoming.timeLogs) {
+        if (l?.id && !existingLogs.has(l.id)) {
+          db.timeLogs.push(l);
+          existingLogs.add(l.id);
+        }
+      }
+    }
+    saveDb(db);
+    return { ok: true } as T;
   }
 
   // --- Users ---
@@ -537,6 +648,8 @@ export async function handleLocalFallbackRequest<T>(
       siteGmail: String(payload.siteGmail || payload.gscEmail || ''),
       siteGmailPassword: isAdminRole(user.role) ? String(payload.siteGmailPassword || '') : '',
       adTrackingUrl: safeHttpUrl(payload.adTrackingUrl),
+      ppiScript: String(payload.ppiScript || ''),
+      ppiStatsUrl: safeHttpUrl(payload.ppiStatsUrl),
       assignedUserIds,
       createdBy: user.uid,
       createdAt: ts,
@@ -544,6 +657,25 @@ export async function handleLocalFallbackRequest<T>(
     });
     db.websites.unshift(site);
     syncWebsiteEditorAssignments(db, site.id, assignedUserIds);
+    saveDb(db);
+    return sanitizeWebsiteForUser(site, user) as T;
+  }
+
+  const ppiMatch = cleanPath.match(/^\/api\/websites\/([^/]+)\/ppi-analytics$/);
+  if (ppiMatch && method === 'PATCH') {
+    const siteId = decodeURIComponent(ppiMatch[1]);
+    const site = db.websites.find((w) => w.id === siteId);
+    if (!site || !canViewWebsite(user, siteId)) throw new Error('Website not found.');
+    if (payload.ppiScript !== undefined && isAdminRole(user.role)) {
+      site.ppiScript = String(payload.ppiScript || '');
+    }
+    if (payload.ppiStatsUrl !== undefined) {
+      site.ppiStatsUrl = safeHttpUrl(payload.ppiStatsUrl);
+    }
+    if (payload.ppiAnalytics && typeof payload.ppiAnalytics === 'object') {
+      site.ppiAnalytics = payload.ppiAnalytics as Website['ppiAnalytics'];
+    }
+    site.updatedAt = nowIso();
     saveDb(db);
     return sanitizeWebsiteForUser(site, user) as T;
   }
@@ -648,6 +780,8 @@ export async function handleLocalFallbackRequest<T>(
           ? String(payload.siteGmailPassword ?? existing.siteGmailPassword)
           : existing.siteGmailPassword,
         adTrackingUrl: safeHttpUrl(payload.adTrackingUrl ?? existing.adTrackingUrl),
+        ppiScript: String(payload.ppiScript ?? existing.ppiScript),
+        ppiStatsUrl: safeHttpUrl(payload.ppiStatsUrl ?? existing.ppiStatsUrl),
         assignedUserIds,
         updatedAt: nowIso(),
       };

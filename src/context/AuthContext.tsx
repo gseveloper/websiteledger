@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { apiRequest, setAuthToken } from '../lib/apiClient';
+import { apiRequest, getBackendMode, setAuthToken, type BackendMode } from '../lib/apiClient';
 import { clearGscTokenCache } from '../lib/gscService';
 import type { UserAccount } from '../types/erp';
 
@@ -7,10 +7,16 @@ interface AuthContextValue {
   account: UserAccount | null;
   authReady: boolean;
   needsSetup: boolean;
+  backendMode: BackendMode;
   defaultAdminEmail: string;
   isBusy: boolean;
   authError: string | null;
-  setupAdmin: (email: string, displayName: string, password: string) => Promise<void>;
+  setupAdmin: (
+    email: string,
+    displayName: string,
+    password: string,
+    localImport?: Record<string, unknown> | null,
+  ) => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   clearError: () => void;
@@ -22,21 +28,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [account, setAccount] = useState<UserAccount | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [backendMode, setBackendMode] = useState<BackendMode>('node');
   const [defaultAdminEmail, setDefaultAdminEmail] = useState('gseveloper@gmail.com');
   const [isBusy, setIsBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const checkStatus = useCallback(async () => {
     try {
-      const status = await apiRequest<{ needsSetup: boolean; adminEmail: string }>(
-        '/api/auth/status',
-        { skipAuth: true },
-      );
+      const status = await apiRequest<{
+        needsSetup: boolean;
+        adminEmail: string;
+        backend?: BackendMode;
+      }>('/api/auth/status', { skipAuth: true });
       setNeedsSetup(Boolean(status.needsSetup));
+      setBackendMode(status.backend || getBackendMode());
       if (status.adminEmail) {
         setDefaultAdminEmail(status.adminEmail);
       }
     } catch (err) {
+      setBackendMode(getBackendMode());
       setAuthError(err instanceof Error ? err.message : 'Unable to reach local server.');
     } finally {
       setAuthReady(true);
@@ -47,26 +57,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void checkStatus();
   }, [checkStatus]);
 
-  const setupAdmin = useCallback(async (email: string, displayName: string, password: string) => {
-    setIsBusy(true);
-    setAuthError(null);
-    try {
-      const res = await apiRequest<{ token: string; user: UserAccount }>('/api/auth/setup-admin', {
-        method: 'POST',
-        body: { email: email.trim(), displayName: displayName.trim() || 'Super Admin', password },
-        skipAuth: true,
-      });
-      setAuthToken(res.token);
-      setAccount(res.user);
-      setNeedsSetup(false);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to initialize Super Admin.';
-      setAuthError(message);
-      throw err;
-    } finally {
-      setIsBusy(false);
-    }
-  }, []);
+  const setupAdmin = useCallback(
+    async (
+      email: string,
+      displayName: string,
+      password: string,
+      localImport?: Record<string, unknown> | null,
+    ) => {
+      setIsBusy(true);
+      setAuthError(null);
+      try {
+        const res = await apiRequest<{ token: string; user: UserAccount }>('/api/auth/setup-admin', {
+          method: 'POST',
+          body: {
+            email: email.trim(),
+            displayName: displayName.trim() || 'Super Admin',
+            password,
+            ...(localImport ? { localImport } : {}),
+          },
+          skipAuth: true,
+        });
+        setAuthToken(res.token);
+        setAccount(res.user);
+        setNeedsSetup(false);
+        setBackendMode(getBackendMode());
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to initialize Super Admin.';
+        setAuthError(message);
+        throw err;
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [],
+  );
 
   const login = useCallback(async (email: string, password: string) => {
     setIsBusy(true);
@@ -104,6 +128,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         account,
         authReady,
         needsSetup,
+        backendMode,
         defaultAdminEmail,
         isBusy,
         authError,

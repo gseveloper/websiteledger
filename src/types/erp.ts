@@ -60,6 +60,34 @@ export interface GscTopQuery {
   position: number;
 }
 
+export interface PpiDailyRow {
+  date: string; // YYYY-MM-DD
+  impressions: number;
+  uniqueWins: number;
+  validWindows: number;
+  validMac: number;
+  conversions: number;
+}
+
+export interface PpiCountryRow {
+  code: string; // e.g. 'FR', 'US'
+  name: string;
+  clicks: number;
+  sharePct: number;
+}
+
+export interface PpiAnalyticsSnapshot {
+  publisherTag: string; // e.g. '#max10'
+  publisherId: string; // e.g. 'QjUmtuCm'
+  lastSyncedAt: string;
+  windowsClicks: number;
+  macClicks: number;
+  lifetimeImpressions: number;
+  lifetimeConversions: number;
+  dailyRows: PpiDailyRow[];
+  topCountries: PpiCountryRow[];
+}
+
 export interface Website {
   id: string;
   name: string;
@@ -81,6 +109,9 @@ export interface Website {
   siteGmail: string;
   siteGmailPassword: string;
   adTrackingUrl: string;
+  ppiScript: string;
+  ppiStatsUrl: string;
+  ppiAnalytics?: PpiAnalyticsSnapshot;
   assignedUserIds: string[];
   gscClicks28d: number;
   gscImpressions28d: number;

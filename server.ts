@@ -37,6 +37,34 @@ interface WebsiteGroupRecord {
   updatedAt: string;
 }
 
+interface PpiDailyRowRecord {
+  date: string;
+  impressions: number;
+  uniqueWins: number;
+  validWindows: number;
+  validMac: number;
+  conversions: number;
+}
+
+interface PpiCountryRowRecord {
+  code: string;
+  name: string;
+  clicks: number;
+  sharePct: number;
+}
+
+interface PpiAnalyticsSnapshotRecord {
+  publisherTag: string;
+  publisherId: string;
+  lastSyncedAt: string;
+  windowsClicks: number;
+  macClicks: number;
+  lifetimeImpressions: number;
+  lifetimeConversions: number;
+  dailyRows: PpiDailyRowRecord[];
+  topCountries: PpiCountryRowRecord[];
+}
+
 interface WebsiteRecord {
   id: string;
   name: string;
@@ -58,6 +86,9 @@ interface WebsiteRecord {
   siteGmail: string;
   siteGmailPassword: string;
   adTrackingUrl: string;
+  ppiScript: string;
+  ppiStatsUrl: string;
+  ppiAnalytics?: PpiAnalyticsSnapshotRecord;
   assignedUserIds: string[];
   gscClicks28d: number;
   gscImpressions28d: number;
@@ -280,6 +311,9 @@ function hydrateWebsite(raw: Partial<WebsiteRecord>): WebsiteRecord {
     siteGmail: String(raw.siteGmail || raw.gscEmail || ''),
     siteGmailPassword: String(raw.siteGmailPassword || ''),
     adTrackingUrl: String(raw.adTrackingUrl || ''),
+    ppiScript: String(raw.ppiScript || ''),
+    ppiStatsUrl: String(raw.ppiStatsUrl || ''),
+    ppiAnalytics: raw.ppiAnalytics,
     assignedUserIds: Array.isArray(raw.assignedUserIds)
       ? raw.assignedUserIds.map((id) => String(id)).filter(Boolean)
       : [],
@@ -348,6 +382,16 @@ function hashPassword(plain: string): string {
 }
 
 function verifyPasswordHash(plain: string, storedHash: string): boolean {
+  if (storedHash.startsWith('pbkdf2:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const salt = Buffer.from(parts[1], 'hex');
+    const expected = Buffer.from(parts[2], 'hex');
+    if (salt.length === 0 || expected.length === 0) return false;
+    const derived = crypto.pbkdf2Sync(plain, salt, 100000, 32, 'sha256');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, expectedHex] = parts;
@@ -540,6 +584,7 @@ async function startServer() {
     res.json({
       needsSetup: needsAdminSetup(),
       adminEmail: ADMIN_EMAIL,
+      backend: 'node',
     });
   });
 
@@ -578,6 +623,9 @@ async function startServer() {
     };
 
     db.users.push(adminUser);
+    if (req.body?.localImport && typeof req.body.localImport === 'object') {
+      mergeLocalImport(req.body.localImport as Record<string, unknown>, adminUser.uid);
+    }
     saveDb(db);
 
     const token = signSessionToken(adminUser.uid);
@@ -691,6 +739,325 @@ async function startServer() {
       members,
       allUsers: isAdmin(user) ? db.users.map(publicUser) : [],
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // System Backup Export / Import (Admin Only)
+  // -------------------------------------------------------------------------
+  function mergeLocalImport(payload: Record<string, unknown>, actorUid: string) {
+    const now = new Date().toISOString();
+    const counts = { groups: 0, websites: 0, incomes: 0, expenses: 0, withdrawals: 0, tasks: 0, timeLogs: 0, users: 0 };
+
+    if (payload.khataSettings && typeof payload.khataSettings === 'object') {
+      const ks = payload.khataSettings as Record<string, unknown>;
+      const shareA = clampNum(Math.round(Number(ks.partnerASharePct ?? 50)), 0, 100);
+      db.khataSettings = {
+        ...db.khataSettings,
+        title: clampStr(ks.title || db.khataSettings.title, 120),
+        currency: clampStr(ks.currency || 'PKR', 10),
+        partnerAName: clampStr(ks.partnerAName || 'Aoun', 60),
+        partnerASharePct: shareA,
+        partnerBName: clampStr(ks.partnerBName || 'Sajjad', 60),
+        partnerBSharePct: 100 - shareA,
+        defaultExchangeRate: clampNum(ks.defaultExchangeRate || 278, 1, 100000),
+        updatedBy: actorUid,
+        updatedAt: now,
+      };
+    }
+
+    const existingGroups = new Set(db.websiteGroups.map((g) => g.id));
+    if (Array.isArray(payload.websiteGroups)) {
+      for (const raw of payload.websiteGroups.slice(0, 200)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const g = raw as Record<string, unknown>;
+        const gid = clampStr(g.id, 128);
+        if (!gid || existingGroups.has(gid)) continue;
+        db.websiteGroups.push({
+          id: gid,
+          name: clampStr(g.name || 'Group', 80),
+          description: clampStr(g.description, 300),
+          accentColor: clampStr(g.accentColor || '#0f766e', 20),
+          ownerId: actorUid,
+          createdAt: String(g.createdAt || now),
+          updatedAt: String(g.updatedAt || now),
+        });
+        existingGroups.add(gid);
+        counts.groups += 1;
+      }
+    }
+
+    const existingSites = new Set(db.websites.map((w) => w.id));
+    if (Array.isArray(payload.websites)) {
+      for (const raw of payload.websites.slice(0, 500)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const w = hydrateWebsite(raw as Partial<WebsiteRecord>);
+        const wid = clampStr(w.id, 128);
+        if (!wid || existingSites.has(wid)) continue;
+        w.id = wid;
+        w.adTrackingUrl = safeHttpUrl(w.adTrackingUrl, 400);
+        w.wpAdminUrl = safeHttpUrl(w.wpAdminUrl, 300);
+        w.ppiStatsUrl = safeHttpUrl(w.ppiStatsUrl, 500);
+        w.ppiScript = clampStr(w.ppiScript, 8000);
+        db.websites.push(w);
+        existingSites.add(wid);
+        counts.websites += 1;
+      }
+    }
+
+    const existingCreds = new Set(db.credentials.map((c) => c.id));
+    if (Array.isArray(payload.credentials)) {
+      for (const raw of payload.credentials.slice(0, 1000)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const c = raw as Record<string, unknown>;
+        const cid = clampStr(c.id, 128);
+        if (!cid || existingCreds.has(cid)) continue;
+        db.credentials.push({
+          id: cid,
+          websiteId: clampStr(c.websiteId, 128),
+          label: clampStr(c.label, 80),
+          loginUrl: safeHttpUrl(c.loginUrl, 300),
+          username: clampStr(c.username, 180),
+          secretValue: clampStr(c.secretValue, 300),
+          notes: clampStr(c.notes, 500),
+          updatedBy: actorUid,
+          createdAt: String(c.createdAt || now),
+          updatedAt: String(c.updatedAt || now),
+        });
+        existingCreds.add(cid);
+      }
+    }
+
+    const existingSp = new Set(db.subPartners.map((p) => p.id));
+    if (Array.isArray(payload.subPartners)) {
+      for (const raw of payload.subPartners.slice(0, 200)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const p = raw as Record<string, unknown>;
+        const pid = clampStr(p.id, 128);
+        if (!pid || existingSp.has(pid)) continue;
+        db.subPartners.push({
+          id: pid,
+          name: clampStr(p.name, 80),
+          email: normalizeEmail(clampStr(p.email, 254)),
+          sharePct: clampNum(p.sharePct ?? 10, 1, 95),
+          scope: p.scope === 'all_websites' ? 'all_websites' : 'specific_websites',
+          websiteIds: sanitizeIdList(p.websiteIds),
+          basis: p.basis === 'gross_revenue' ? 'gross_revenue' : 'net_profit',
+          status: p.status === 'paused' ? 'paused' : 'active',
+          notes: clampStr(p.notes, 500),
+          createdBy: actorUid,
+          createdAt: String(p.createdAt || now),
+          updatedAt: String(p.updatedAt || now),
+        });
+        existingSp.add(pid);
+      }
+    }
+
+    const existingInc = new Set(db.incomes.map((i) => i.id));
+    if (Array.isArray(payload.incomes)) {
+      for (const raw of payload.incomes.slice(0, 2000)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const i = raw as Record<string, unknown>;
+        const iid = clampStr(i.id, 128);
+        if (!iid || existingInc.has(iid)) continue;
+        const date = ensureDateStr(i.date);
+        db.incomes.push({
+          id: iid,
+          date,
+          monthKey: date.slice(0, 7),
+          websiteId: clampStr(i.websiteId, 128),
+          websiteName: clampStr(i.websiteName || 'General / QashAds Pool', 100),
+          source: clampStr(i.source || 'QashAds', 60),
+          amountUsd: clampNum(i.amountUsd, 0, 10_000_000),
+          exchangeRate: clampNum(i.exchangeRate || 278, 1, 100_000),
+          deductionPkr: clampNum(i.deductionPkr, 0, 1_000_000_000),
+          netAmountPkr: clampNum(i.netAmountPkr, 0, 10_000_000_000),
+          notes: clampStr(i.notes, 500),
+          recordedBy: actorUid,
+          createdAt: String(i.createdAt || now),
+          updatedAt: String(i.updatedAt || now),
+        });
+        existingInc.add(iid);
+        counts.incomes += 1;
+      }
+    }
+
+    const existingExp = new Set(db.expenses.map((e) => e.id));
+    if (Array.isArray(payload.expenses)) {
+      for (const raw of payload.expenses.slice(0, 2000)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const e = raw as Record<string, unknown>;
+        const eid = clampStr(e.id, 128);
+        if (!eid || existingExp.has(eid)) continue;
+        const date = ensureDateStr(e.date);
+        db.expenses.push({
+          id: eid,
+          date,
+          monthKey: date.slice(0, 7),
+          websiteId: clampStr(e.websiteId, 128),
+          websiteName: clampStr(e.websiteName || 'Shared Operations', 100),
+          category: clampStr(e.category || 'Other', 60),
+          description: clampStr(e.description, 240),
+          amountPkr: clampNum(e.amountPkr, 0, 10_000_000_000),
+          paidBy: clampStr(e.paidBy || 'shared_pool', 128),
+          notes: clampStr(e.notes, 500),
+          recordedBy: actorUid,
+          createdAt: String(e.createdAt || now),
+          updatedAt: String(e.updatedAt || now),
+        });
+        existingExp.add(eid);
+        counts.expenses += 1;
+      }
+    }
+
+    const existingWdr = new Set(db.withdrawals.map((w) => w.id));
+    if (Array.isArray(payload.withdrawals)) {
+      for (const raw of payload.withdrawals.slice(0, 2000)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const w = raw as Record<string, unknown>;
+        const wid = clampStr(w.id, 128);
+        if (!wid || existingWdr.has(wid)) continue;
+        const date = ensureDateStr(w.date);
+        db.withdrawals.push({
+          id: wid,
+          date,
+          monthKey: date.slice(0, 7),
+          partner: clampStr(w.partner || 'partner_a', 128),
+          amountPkr: clampNum(w.amountPkr, 0, 10_000_000_000),
+          method: clampStr(w.method || 'Bank Transfer', 60),
+          notes: clampStr(w.notes, 500),
+          recordedBy: actorUid,
+          createdAt: String(w.createdAt || now),
+          updatedAt: String(w.updatedAt || now),
+        });
+        existingWdr.add(wid);
+        counts.withdrawals += 1;
+      }
+    }
+
+    const existingTasks = new Set(db.tasks.map((t) => t.id));
+    if (Array.isArray(payload.tasks)) {
+      for (const raw of payload.tasks.slice(0, 3000)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const t = raw as Record<string, unknown>;
+        const tid = clampStr(t.id, 128);
+        if (!tid || existingTasks.has(tid)) continue;
+        db.tasks.push({
+          id: tid,
+          websiteId: clampStr(t.websiteId, 128),
+          websiteName: clampStr(t.websiteName, 100),
+          title: clampStr(t.title, 160),
+          description: clampStr(t.description, 1500),
+          category: clampStr(t.category || 'SEO', 40),
+          priority: ['low', 'medium', 'high', 'urgent'].includes(String(t.priority))
+            ? (t.priority as TaskRecord['priority'])
+            : 'medium',
+          status: ['todo', 'in_progress', 'review', 'done'].includes(String(t.status))
+            ? (t.status as TaskRecord['status'])
+            : 'todo',
+          assigneeUid: clampStr(t.assigneeUid, 128),
+          assigneeName: clampStr(t.assigneeName || 'Unassigned', 100),
+          dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(t.dueDate || '')) ? String(t.dueDate) : '',
+          estimatedMinutes: clampNum(t.estimatedMinutes, 0, 100_000),
+          loggedMinutes: clampNum(t.loggedMinutes, 0, 1_000_000),
+          createdBy: actorUid,
+          createdAt: String(t.createdAt || now),
+          updatedAt: String(t.updatedAt || now),
+        });
+        existingTasks.add(tid);
+        counts.tasks += 1;
+      }
+    }
+
+    const existingLogs = new Set(db.timeLogs.map((l) => l.id));
+    if (Array.isArray(payload.timeLogs)) {
+      for (const raw of payload.timeLogs.slice(0, 5000)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const l = raw as Record<string, unknown>;
+        const lid = clampStr(l.id, 128);
+        if (!lid || existingLogs.has(lid)) continue;
+        db.timeLogs.push({
+          id: lid,
+          websiteId: clampStr(l.websiteId, 128),
+          websiteName: clampStr(l.websiteName, 100),
+          taskId: clampStr(l.taskId, 128),
+          taskTitle: clampStr(l.taskTitle, 160),
+          userId: clampStr(l.userId || actorUid, 128),
+          userName: clampStr(l.userName || 'Team Member', 100),
+          workDate: ensureDateStr(l.workDate),
+          durationMinutes: clampNum(l.durationMinutes || 1, 1, 1440),
+          workCategory: clampStr(l.workCategory || 'General Work', 60),
+          workSummary: clampStr(l.workSummary, 1000),
+          startedAt: clampStr(l.startedAt, 40),
+          endedAt: clampStr(l.endedAt, 40),
+          createdAt: String(l.createdAt || now),
+          updatedAt: String(l.updatedAt || now),
+        });
+        existingLogs.add(lid);
+        counts.timeLogs += 1;
+      }
+    }
+
+    const existingEmails = new Set(db.users.map((u) => u.email.toLowerCase()));
+    if (Array.isArray(payload.users)) {
+      for (const raw of payload.users.slice(0, 100)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const u = raw as Record<string, unknown>;
+        const email = normalizeEmail(clampStr(u.email, 254));
+        const role = String(u.role || 'website_editor') as UserRole;
+        const hash = String(u.passwordHash || '');
+        if (!email || existingEmails.has(email) || role === 'super_admin' || !hash) continue;
+        if (!['admin', 'finance_manager', 'editor', 'website_editor'].includes(role)) continue;
+        const uid = clampStr(u.uid || makeId('usr'), 128);
+        db.users.push({
+          id: uid,
+          uid,
+          email,
+          displayName: clampStr(u.displayName || email, 100),
+          role,
+          assignedWebsiteIds: role === 'website_editor' ? sanitizeIdList(u.assignedWebsiteIds) : [],
+          status: u.status === 'suspended' ? 'suspended' : 'active',
+          passwordHash: hash,
+          createdAt: String(u.createdAt || now),
+          updatedAt: String(u.updatedAt || now),
+        });
+        existingEmails.add(email);
+        counts.users += 1;
+      }
+    }
+
+    return counts;
+  }
+
+  app.get('/api/system/export', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!isAdmin(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    res.json({
+      exportedAt: new Date().toISOString(),
+      websiteGroups: db.websiteGroups,
+      websites: db.websites,
+      credentials: db.credentials,
+      khataSettings: db.khataSettings,
+      subPartners: db.subPartners,
+      incomes: db.incomes,
+      expenses: db.expenses,
+      withdrawals: db.withdrawals,
+      tasks: db.tasks,
+      timeLogs: db.timeLogs,
+    });
+  });
+
+  app.post('/api/system/import', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    if (!isAdmin(user)) {
+      res.status(403).json({ error: 'Admin access required.' });
+      return;
+    }
+    const imported = mergeLocalImport((req.body || {}) as Record<string, unknown>, user.uid);
+    saveDb(db);
+    res.json({ ok: true, imported });
   });
 
   // -------------------------------------------------------------------------
@@ -812,6 +1179,8 @@ async function startServer() {
       siteGmail,
       siteGmailPassword: clampStr(req.body?.siteGmailPassword, 300),
       adTrackingUrl: safeHttpUrl(req.body?.adTrackingUrl, 400),
+      ppiScript: clampStr(req.body?.ppiScript, 8000),
+      ppiStatsUrl: safeHttpUrl(req.body?.ppiStatsUrl, 500),
       assignedUserIds,
       gscClicks28d: 0,
       gscImpressions28d: 0,
@@ -883,6 +1252,12 @@ async function startServer() {
     if (req.body?.adTrackingUrl !== undefined) {
       site.adTrackingUrl = safeHttpUrl(req.body.adTrackingUrl, 400);
     }
+    if (req.body?.ppiScript !== undefined) {
+      site.ppiScript = clampStr(req.body.ppiScript, 8000);
+    }
+    if (req.body?.ppiStatsUrl !== undefined) {
+      site.ppiStatsUrl = safeHttpUrl(req.body.ppiStatsUrl, 500);
+    }
     if (Array.isArray(req.body?.assignedUserIds)) {
       site.assignedUserIds = req.body.assignedUserIds
         .map((id: unknown) => clampStr(id, 128))
@@ -893,6 +1268,155 @@ async function startServer() {
     site.updatedAt = new Date().toISOString();
     saveDb(db);
     res.json(site);
+  });
+
+  app.patch('/api/websites/:id/ppi-analytics', requireAuth, (req: AuthedRequest, res) => {
+    const user = req.currentUser!;
+    const site = db.websites.find((w) => w.id === req.params.id);
+    if (!site) {
+      res.status(404).json({ error: 'Website not found.' });
+      return;
+    }
+    if (!canEditTasksOnWebsite(user, site.id)) {
+      res.status(403).json({ error: 'No permission to update PPI analytics for this site.' });
+      return;
+    }
+    if (req.body?.ppiScript !== undefined && isAdmin(user)) {
+      site.ppiScript = clampStr(req.body.ppiScript, 8000);
+    }
+    if (req.body?.ppiStatsUrl !== undefined) {
+      site.ppiStatsUrl = safeHttpUrl(req.body.ppiStatsUrl, 500);
+    }
+    if (req.body?.ppiAnalytics && typeof req.body.ppiAnalytics === 'object') {
+      const a = req.body.ppiAnalytics as Record<string, unknown>;
+      const dailyRows: PpiDailyRowRecord[] = Array.isArray(a.dailyRows)
+        ? a.dailyRows.slice(0, 90).map((r: Record<string, unknown>) => ({
+            date: /^\d{4}-\d{2}-\d{2}$/.test(String(r?.date || ''))
+              ? String(r.date)
+              : new Date().toISOString().slice(0, 10),
+            impressions: clampNum(r?.impressions, 0, 1_000_000_000),
+            uniqueWins: clampNum(r?.uniqueWins, 0, 1_000_000_000),
+            validWindows: clampNum(r?.validWindows, 0, 1_000_000_000),
+            validMac: clampNum(r?.validMac, 0, 1_000_000_000),
+            conversions: clampNum(r?.conversions, 0, 1_000_000_000),
+          }))
+        : [];
+      const topCountries: PpiCountryRowRecord[] = Array.isArray(a.topCountries)
+        ? a.topCountries.slice(0, 30).map((c: Record<string, unknown>) => ({
+            code: clampStr(c?.code, 6).toUpperCase() || 'XX',
+            name: clampStr(c?.name, 80) || 'Unknown',
+            clicks: clampNum(c?.clicks, 0, 1_000_000_000),
+            sharePct: clampNum(c?.sharePct, 0, 100),
+          }))
+        : [];
+      site.ppiAnalytics = {
+        publisherTag: clampStr(a.publisherTag, 60),
+        publisherId: clampStr(a.publisherId, 80),
+        lastSyncedAt: clampStr(a.lastSyncedAt || new Date().toISOString(), 40),
+        windowsClicks: clampNum(a.windowsClicks, 0, 1_000_000_000),
+        macClicks: clampNum(a.macClicks, 0, 1_000_000_000),
+        lifetimeImpressions: clampNum(a.lifetimeImpressions, 0, 10_000_000_000),
+        lifetimeConversions: clampNum(a.lifetimeConversions, 0, 1_000_000_000),
+        dailyRows,
+        topCountries,
+      };
+    }
+    site.updatedAt = new Date().toISOString();
+    saveDb(db);
+    res.json(sanitizeWebsiteForUser(site, user));
+  });
+
+  // Public write-only telemetry beacon for websites running SiteLedger's combined PPI tracker
+  app.options('/api/track/ppi', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.status(204).end();
+  });
+
+  app.post('/api/track/ppi', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    const siteId = clampStr(req.body?.siteId, 128);
+    const event = clampStr(req.body?.event, 20);
+    if (!siteId || !['impression', 'click', 'conversion'].includes(event)) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    const site = db.websites.find((w) => w.id === siteId);
+    if (!site) {
+      res.status(404).json({ ok: false });
+      return;
+    }
+    const ua = String(req.headers['user-agent'] || '').toLowerCase();
+    const osHint = clampStr(req.body?.os, 20).toLowerCase();
+    const isMac = osHint === 'mac' || (!osHint && (ua.includes('macintosh') || ua.includes('mac os')));
+    const isWin = osHint === 'windows' || (!osHint && ua.includes('windows'));
+
+    const rawCountry = clampStr(
+      req.headers['cf-ipcountry'] || req.headers['x-vercel-ip-country'] || req.body?.country || '',
+      6,
+    ).toUpperCase();
+    const countryCode = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : '';
+
+    const today = new Date().toISOString().slice(0, 10);
+    if (!site.ppiAnalytics) {
+      site.ppiAnalytics = {
+        publisherTag: '',
+        publisherId: site.id.slice(-8),
+        lastSyncedAt: new Date().toISOString(),
+        windowsClicks: 0,
+        macClicks: 0,
+        lifetimeImpressions: 0,
+        lifetimeConversions: 0,
+        dailyRows: [],
+        topCountries: [],
+      };
+    }
+
+    const stats = site.ppiAnalytics;
+    let day = stats.dailyRows.find((r) => r.date === today);
+    if (!day) {
+      day = { date: today, impressions: 0, uniqueWins: 0, validWindows: 0, validMac: 0, conversions: 0 };
+      stats.dailyRows.unshift(day);
+      stats.dailyRows = stats.dailyRows.slice(0, 90);
+    }
+
+    if (event === 'impression') {
+      day.impressions += 1;
+      stats.lifetimeImpressions += 1;
+    } else if (event === 'click') {
+      if (isMac) {
+        day.validMac += 1;
+        stats.macClicks += 1;
+      } else if (isWin) {
+        day.validWindows += 1;
+        day.uniqueWins += 1;
+        stats.windowsClicks += 1;
+      } else {
+        day.uniqueWins += 1;
+      }
+      if (countryCode) {
+        let cRow = stats.topCountries.find((c) => c.code === countryCode);
+        if (!cRow) {
+          cRow = { code: countryCode, name: countryCode, clicks: 0, sharePct: 0 };
+          stats.topCountries.push(cRow);
+        }
+        cRow.clicks += 1;
+        const totalCountryClicks = stats.topCountries.reduce((s, c) => s + c.clicks, 0);
+        stats.topCountries.forEach((c) => {
+          c.sharePct = totalCountryClicks > 0 ? Number(((c.clicks / totalCountryClicks) * 100).toFixed(1)) : 0;
+        });
+        stats.topCountries.sort((a, b) => b.clicks - a.clicks);
+        stats.topCountries = stats.topCountries.slice(0, 20);
+      }
+    } else if (event === 'conversion') {
+      day.conversions += 1;
+      stats.lifetimeConversions += 1;
+    }
+
+    stats.lastSyncedAt = new Date().toISOString();
+    saveDb(db);
+    res.json({ ok: true });
   });
 
   app.patch('/api/websites/:id/gsc', requireAuth, (req: AuthedRequest, res) => {
